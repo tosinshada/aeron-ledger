@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Projects ledger events from the Aeron Archive to PostgreSQL.
+ * Projects ledger events from the cluster to PostgreSQL.
  */
 public class EventProjector {
     private static final Logger LOG = LoggerFactory.getLogger(EventProjector.class);
@@ -33,7 +33,7 @@ public class EventProjector {
     }
 
     /**
-     * Processes an event from the archive.
+     * Processes an event from the cluster.
      */
     public void processEvent(DirectBuffer buffer, int offset, int length, 
                              long recordingId, long position) {
@@ -63,10 +63,14 @@ public class EventProjector {
         accountCreatedDecoder.wrap(buffer, offset + MessageHeaderDecoder.ENCODED_LENGTH,
             headerDecoder.blockLength(), headerDecoder.version());
 
+        // Read fixed fields first (in schema order)
+        long correlationId = accountCreatedDecoder.correlationId();
         String accountId = accountCreatedDecoder.accountId();
         String accountType = accountCreatedDecoder.accountType().name();
-        String accountName = accountCreatedDecoder.accountName();
         long timestamp = accountCreatedDecoder.timestamp();
+        
+        // Then variable-length data
+        String accountName = cleanString(accountCreatedDecoder.accountName());
 
         accountRepository.insert(accountId, accountName, accountType, timestamp);
         LOG.info("Indexed account: {} ({})", accountName, accountId);
@@ -76,13 +80,15 @@ public class EventProjector {
         transactionPostedDecoder.wrap(buffer, offset + MessageHeaderDecoder.ENCODED_LENGTH,
             headerDecoder.blockLength(), headerDecoder.version());
 
-        LOG.info("Processing transaction: {}", transactionPostedDecoder.transactionId());
-
+        // Read fixed fields first (in schema order)
+        long correlationId = transactionPostedDecoder.correlationId();
         String transactionId = transactionPostedDecoder.transactionId();
         long timestamp = transactionPostedDecoder.timestamp();
         String status = transactionPostedDecoder.status().name();
-        String description = transactionPostedDecoder.description();
 
+        LOG.info("Processing transaction: {}", transactionId);
+
+        // IMPORTANT: Read entries group BEFORE variable-length description
         List<TransactionRepository.EntryRecord> entries = new ArrayList<>();
         
         for (var entryDecoder : transactionPostedDecoder.entries()) {
@@ -94,15 +100,31 @@ public class EventProjector {
             entries.add(new TransactionRepository.EntryRecord(
                 accountId, debitAmount, creditAmount, newBalance));
 
-            LOG.info("Indexing entry: {} with balance {}", accountId, newBalance);
+            LOG.info("Entry: account={}, debit={}, credit={}, newBalance={}", 
+                accountId, debitAmount, creditAmount, newBalance);
             
             // Update account balance
             accountRepository.updateBalance(accountId, newBalance);
         }
 
-        LOG.info("Indexing transaction: {} with {} entries", transactionId, entries.size());
+        // Read variable-length data AFTER the group
+        String description = cleanString(transactionPostedDecoder.description());
 
         transactionRepository.insertTransaction(transactionId, description, status, timestamp, entries);
         LOG.info("Indexed transaction: {} with {} entries", transactionId, entries.size());
+    }
+
+    /**
+     * Clean null bytes from SBE strings (they use fixed-length buffers padded with zeros).
+     */
+    private String cleanString(String input) {
+        if (input == null) {
+            return "";
+        }
+        int nullIndex = input.indexOf('\0');
+        if (nullIndex >= 0) {
+            return input.substring(0, nullIndex);
+        }
+        return input;
     }
 }
