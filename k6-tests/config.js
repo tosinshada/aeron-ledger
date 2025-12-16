@@ -27,8 +27,8 @@ export const config = {
     },
     load: {
       executor: 'constant-vus',
-      vus: 2,
-      duration: '1m',
+      vus: 100,
+      duration: '20s',
     },
     stress: {
       executor: 'ramping-vus',

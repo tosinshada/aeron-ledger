@@ -29,6 +29,7 @@ public class LedgerClient implements AutoCloseable, EgressListener {
 
     private final String ingressEndpoints;
     private final ReentrantLock connectionLock = new ReentrantLock();
+    private final ReentrantLock encoderLock = new ReentrantLock();
     private final MutableDirectBuffer buffer = new ExpandableDirectByteBuffer(4096);
     private final AtomicLong correlationIdGenerator = new AtomicLong(0);
     private final ConcurrentHashMap<Long, CompletableFuture<LedgerResponse>> pendingRequests = new ConcurrentHashMap<>();
@@ -142,13 +143,18 @@ public class LedgerClient implements AutoCloseable, EgressListener {
 
         AccountType type = AccountType.valueOf(accountType);
 
-        createAccountEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
-            .correlationId(correlationId)
-            .accountId(accountId)
-            .accountType(type)
-            .accountName(name);
+        encoderLock.lock();
+        try {
+            createAccountEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(correlationId)
+                .accountId(accountId)
+                .accountType(type)
+                .accountName(name);
 
-        offer(MessageHeaderEncoder.ENCODED_LENGTH + createAccountEncoder.encodedLength());
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + createAccountEncoder.encodedLength());
+        } finally {
+            encoderLock.unlock();
+        }
         return future;
     }
 
@@ -163,22 +169,27 @@ public class LedgerClient implements AutoCloseable, EgressListener {
         CompletableFuture<LedgerResponse> future = new CompletableFuture<>();
         pendingRequests.put(correlationId, future);
 
-        postTransactionEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
-            .correlationId(correlationId)
-            .transactionId(transactionId)
-            .timestamp(System.currentTimeMillis());
+        encoderLock.lock();
+        try {
+            postTransactionEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(correlationId)
+                .transactionId(transactionId)
+                .timestamp(System.currentTimeMillis());
 
-        var entriesEncoder = postTransactionEncoder.entriesCount(entries.length);
-        for (TransactionEntry entry : entries) {
-            entriesEncoder.next()
-                .accountId(entry.accountId())
-                .debitAmount(entry.debitAmount())
-                .creditAmount(entry.creditAmount());
+            var entriesEncoder = postTransactionEncoder.entriesCount(entries.length);
+            for (TransactionEntry entry : entries) {
+                entriesEncoder.next()
+                    .accountId(entry.accountId())
+                    .debitAmount(entry.debitAmount())
+                    .creditAmount(entry.creditAmount());
+            }
+
+            postTransactionEncoder.description(description);
+
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + postTransactionEncoder.encodedLength());
+        } finally {
+            encoderLock.unlock();
         }
-
-        postTransactionEncoder.description(description);
-
-        offer(MessageHeaderEncoder.ENCODED_LENGTH + postTransactionEncoder.encodedLength());
         return future;
     }
 
@@ -192,11 +203,16 @@ public class LedgerClient implements AutoCloseable, EgressListener {
         CompletableFuture<LedgerResponse> future = new CompletableFuture<>();
         pendingRequests.put(correlationId, future);
 
-        getAccountQueryEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
-            .correlationId(correlationId)
-            .accountId(accountId);
+        encoderLock.lock();
+        try {
+            getAccountQueryEncoder.wrapAndApplyHeader(buffer, 0, headerEncoder)
+                .correlationId(correlationId)
+                .accountId(accountId);
 
-        offer(MessageHeaderEncoder.ENCODED_LENGTH + getAccountQueryEncoder.encodedLength());
+            offer(MessageHeaderEncoder.ENCODED_LENGTH + getAccountQueryEncoder.encodedLength());
+        } finally {
+            encoderLock.unlock();
+        }
         return future;
     }
 
