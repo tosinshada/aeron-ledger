@@ -61,6 +61,12 @@ In a new terminal:
 ./gradlew :ledger-gateway:run
 ```
 
+### Run Indexer
+In a new terminal:
+```bash
+./gradlew :ledger-indexer:run
+```
+
 ### Test via REST API
 
 **Create Account:**

@@ -64,6 +64,7 @@ public class LedgerClient implements AutoCloseable, EgressListener {
                 .egressListener(this)
                 .aeronDirectoryName(mediaDriver.aeronDirectoryName())
                 .ingressChannel("aeron:udp")
+                .egressChannel("aeron:udp?endpoint=localhost:0")
                 .ingressEndpoints(ingressEndpoints)
         );
 
