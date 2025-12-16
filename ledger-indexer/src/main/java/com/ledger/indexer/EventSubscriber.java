@@ -1,0 +1,101 @@
+package com.ledger.indexer;
+
+import io.aeron.Aeron;
+import io.aeron.Subscription;
+import io.aeron.logbuffer.FragmentHandler;
+import org.agrona.concurrent.IdleStrategy;
+import org.agrona.concurrent.SleepingMillisIdleStrategy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Subscribes to the cluster's event publication channel for indexing.
+ * Uses the system's Aeron driver (requires aeron-all or connecting to a running driver).
+ */
+public class EventSubscriber implements AutoCloseable {
+    private static final Logger LOG = LoggerFactory.getLogger(EventSubscriber.class);
+
+    // Event publication channel - cluster publishes events here
+    public static final String EVENT_CHANNEL = "aeron:udp?endpoint=localhost:9020";
+    public static final int EVENT_STREAM_ID = 1010;
+
+    private final EventProjector eventProjector;
+    private final Aeron aeron;
+    private final Subscription subscription;
+    private final IdleStrategy idleStrategy = new SleepingMillisIdleStrategy(1);
+    
+    private final AtomicBoolean running = new AtomicBoolean(true);
+    private Thread subscriberThread;
+    private long eventCount = 0;
+
+    public EventSubscriber(EventProjector eventProjector, String aeronDir) {
+        this.eventProjector = eventProjector;
+
+        LOG.info("Starting event subscriber on {}...", EVENT_CHANNEL);
+        LOG.info("Connecting to Aeron driver at: {}", aeronDir);
+
+        this.aeron = Aeron.connect(
+            new Aeron.Context()
+                .aeronDirectoryName(aeronDir)
+        );
+
+        this.subscription = aeron.addSubscription(EVENT_CHANNEL, EVENT_STREAM_ID);
+        
+        LOG.info("Event subscriber connected");
+    }
+
+    /**
+     * Start subscribing to events.
+     */
+    public void start() {
+        subscriberThread = new Thread(this::subscribeLoop, "event-subscriber");
+        subscriberThread.setDaemon(true);
+        subscriberThread.start();
+        LOG.info("Event subscriber started, waiting for events on stream {}...", EVENT_STREAM_ID);
+    }
+
+    private void subscribeLoop() {
+        final FragmentHandler fragmentHandler = (buffer, offset, length, header) -> {
+            eventCount++;
+            eventProjector.processEvent(buffer, offset, length, 0, eventCount);
+            LOG.info("Processed event #{}", eventCount);
+        };
+
+        while (running.get()) {
+            try {
+                int fragments = subscription.poll(fragmentHandler, 10);
+                
+                if (fragments == 0) {
+                    idleStrategy.idle();
+                } else {
+                    idleStrategy.reset();
+                }
+            } catch (Exception e) {
+                LOG.warn("Error polling subscription: {}", e.getMessage());
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        running.set(false);
+        if (subscriberThread != null) {
+            try {
+                subscriberThread.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        subscription.close();
+        aeron.close();
+        LOG.info("Event subscriber closed. Total events processed: {}", eventCount);
+    }
+}

@@ -15,10 +15,13 @@ import java.sql.Statement;
 
 /**
  * Main entry point for the PostgreSQL Indexer service.
- * Replays events from Aeron Archive and projects them to PostgreSQL.
+ * Subscribes to cluster events and projects them to PostgreSQL.
  */
 public class IndexerMain {
     private static final Logger LOG = LoggerFactory.getLogger(IndexerMain.class);
+
+    // Default Aeron directory (same as cluster)
+    private static final String DEFAULT_AERON_DIR = "/tmp/aeron-ledger/aeron";
 
     public static void main(String[] args) {
         LOG.info("Starting Ledger Indexer Service...");
@@ -28,6 +31,9 @@ public class IndexerMain {
             "jdbc:postgresql://localhost:5432/aeron-ledger");
         String username = System.getenv().getOrDefault("DB_USERNAME", "postgres");
         String password = System.getenv().getOrDefault("DB_PASSWORD", "root");
+        
+        // Aeron directory - must match the cluster's aeron directory
+        String aeronDir = System.getProperty("aeron.dir", DEFAULT_AERON_DIR);
 
         try {
             DataSource dataSource = createDataSource(jdbcUrl, username, password);
@@ -40,16 +46,27 @@ public class IndexerMain {
             EventProjector projector = new EventProjector(
                 accountRepository, transactionRepository, positionRepository);
             
-            // For MVP, we'll use a simplified approach without full Archive replay
-            // In production, this would connect to Aeron Archive
-            LOG.info("Indexer started. Listening for events...");
-            LOG.info("Note: Full Archive integration pending. Schema initialized.");
+            // Start the event subscriber (connects to the cluster's Aeron driver)
+            EventSubscriber eventSubscriber = new EventSubscriber(projector, aeronDir);
+            
+            // Add shutdown hook
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                LOG.info("Shutting down indexer...");
+                eventSubscriber.close();
+            }));
+            
+            // Start subscribing to events
+            eventSubscriber.start();
+            
+            LOG.info("Indexer started. Listening for events on {}...", EventSubscriber.EVENT_CHANNEL);
+            LOG.info("Make sure the cluster is running first!");
             
             // Keep the service running
             Thread.currentThread().join();
             
         } catch (Exception e) {
             LOG.error("Indexer failed to start", e);
+            LOG.error("Make sure the cluster is running! The indexer connects to the cluster's Aeron driver.");
             System.exit(1);
         }
     }

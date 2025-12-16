@@ -16,18 +16,19 @@ import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Client for interacting with the Ledger Aeron Cluster.
  * Provides async operations for account and transaction management.
+ * Automatically reconnects when session is closed.
  */
 public class LedgerClient implements AutoCloseable, EgressListener {
     private static final Logger LOG = LoggerFactory.getLogger(LedgerClient.class);
 
-    private final MediaDriver mediaDriver;
-    private final AeronCluster aeronCluster;
+    private final String ingressEndpoints;
+    private final ReentrantLock connectionLock = new ReentrantLock();
     private final MutableDirectBuffer buffer = new ExpandableDirectByteBuffer(4096);
     private final AtomicLong correlationIdGenerator = new AtomicLong(0);
     private final ConcurrentHashMap<Long, CompletableFuture<LedgerResponse>> pendingRequests = new ConcurrentHashMap<>();
@@ -47,17 +48,27 @@ public class LedgerClient implements AutoCloseable, EgressListener {
     private final AccountResponseDecoder accountResponseDecoder = new AccountResponseDecoder();
 
     private volatile boolean running = true;
+    private volatile boolean sessionClosed = false;
+    private MediaDriver mediaDriver;
+    private AeronCluster aeronCluster;
     private Thread pollingThread;
 
     public LedgerClient(String ingressEndpoints) {
+        this.ingressEndpoints = ingressEndpoints;
+        connect();
+    }
+
+    private void connect() {
         LOG.info("Connecting to cluster at: {}", ingressEndpoints);
 
-        this.mediaDriver = MediaDriver.launchEmbedded(
-            new MediaDriver.Context()
-                .threadingMode(ThreadingMode.SHARED)
-                .dirDeleteOnStart(true)
-                .dirDeleteOnShutdown(true)
-        );
+        if (mediaDriver == null) {
+            this.mediaDriver = MediaDriver.launchEmbedded(
+                new MediaDriver.Context()
+                    .threadingMode(ThreadingMode.SHARED)
+                    .dirDeleteOnStart(true)
+                    .dirDeleteOnShutdown(true)
+            );
+        }
 
         this.aeronCluster = AeronCluster.connect(
             new AeronCluster.Context()
@@ -68,21 +79,51 @@ public class LedgerClient implements AutoCloseable, EgressListener {
                 .ingressEndpoints(ingressEndpoints)
         );
 
-        // Start background polling thread
-        this.pollingThread = new Thread(this::pollLoop, "ledger-client-poller");
-        this.pollingThread.setDaemon(true);
-        this.pollingThread.start();
+        this.sessionClosed = false;
+
+        // Start background polling thread if not already running
+        if (pollingThread == null || !pollingThread.isAlive()) {
+            this.pollingThread = new Thread(this::pollLoop, "ledger-client-poller");
+            this.pollingThread.setDaemon(true);
+            this.pollingThread.start();
+        }
 
         LOG.info("Connected to cluster. Session ID: {}", aeronCluster.clusterSessionId());
     }
 
-    public static LedgerClient connect() {
-        return new LedgerClient("0=localhost:9010");
+    /**
+     * Ensures connection is active, reconnects if necessary.
+     */
+    private void ensureConnected() {
+        if (sessionClosed || aeronCluster.isClosed()) {
+            connectionLock.lock();
+            try {
+                if (sessionClosed || aeronCluster.isClosed()) {
+                    LOG.info("Session closed, reconnecting...");
+                    try {
+                        if (aeronCluster != null && !aeronCluster.isClosed()) {
+                            aeronCluster.close();
+                        }
+                    } catch (Exception e) {
+                        LOG.warn("Error closing old cluster connection", e);
+                    }
+                    connect();
+                }
+            } finally {
+                connectionLock.unlock();
+            }
+        }
     }
 
     private void pollLoop() {
         while (running) {
-            aeronCluster.pollEgress();
+            try {
+                if (aeronCluster != null && !aeronCluster.isClosed()) {
+                    aeronCluster.pollEgress();
+                }
+            } catch (Exception e) {
+                LOG.debug("Poll error (may be during reconnect): {}", e.getMessage());
+            }
             idleStrategy.idle();
         }
     }
@@ -93,6 +134,8 @@ public class LedgerClient implements AutoCloseable, EgressListener {
      * Creates a new account in the ledger.
      */
     public CompletableFuture<LedgerResponse> createAccount(String accountId, String name, String accountType) {
+        ensureConnected();
+        
         long correlationId = correlationIdGenerator.incrementAndGet();
         CompletableFuture<LedgerResponse> future = new CompletableFuture<>();
         pendingRequests.put(correlationId, future);
@@ -111,10 +154,11 @@ public class LedgerClient implements AutoCloseable, EgressListener {
 
     /**
      * Posts a transaction with the given entries.
-     * @param entries Array of [accountId, debitAmount, creditAmount] triplets
      */
     public CompletableFuture<LedgerResponse> postTransaction(String transactionId, String description, 
                                                               TransactionEntry... entries) {
+        ensureConnected();
+        
         long correlationId = correlationIdGenerator.incrementAndGet();
         CompletableFuture<LedgerResponse> future = new CompletableFuture<>();
         pendingRequests.put(correlationId, future);
@@ -142,6 +186,8 @@ public class LedgerClient implements AutoCloseable, EgressListener {
      * Gets account details by ID.
      */
     public CompletableFuture<LedgerResponse> getAccount(String accountId) {
+        ensureConnected();
+        
         long correlationId = correlationIdGenerator.incrementAndGet();
         CompletableFuture<LedgerResponse> future = new CompletableFuture<>();
         pendingRequests.put(correlationId, future);
@@ -155,9 +201,13 @@ public class LedgerClient implements AutoCloseable, EgressListener {
     }
 
     private void offer() {
+        int attempts = 0;
         while (aeronCluster.offer(buffer, 0, buffer.capacity()) < 0) {
             idleStrategy.idle();
             aeronCluster.pollEgress();
+            if (++attempts > 1000) {
+                throw new RuntimeException("Failed to send message to cluster");
+            }
         }
     }
 
@@ -186,6 +236,7 @@ public class LedgerClient implements AutoCloseable, EgressListener {
         String accountId = accountCreatedDecoder.accountId();
 
         LedgerResponse response = new LedgerResponse(true, "Account created: " + accountId, null);
+        response.setAccountId(accountId);
         completeRequest(correlationId, response);
     }
 
@@ -251,6 +302,18 @@ public class LedgerClient implements AutoCloseable, EgressListener {
                                 int leaderMemberId, io.aeron.cluster.codecs.EventCode code, 
                                 String detail) {
         LOG.info("Session event: {} - {}", code, detail);
+        
+        // Mark session as closed so we reconnect on next request
+        if (code == io.aeron.cluster.codecs.EventCode.CLOSED || 
+            code == io.aeron.cluster.codecs.EventCode.ERROR) {
+            sessionClosed = true;
+            
+            // Fail any pending requests
+            pendingRequests.forEach((id, future) -> {
+                future.completeExceptionally(new RuntimeException("Session closed: " + detail));
+            });
+            pendingRequests.clear();
+        }
     }
 
     @Override
@@ -268,8 +331,12 @@ public class LedgerClient implements AutoCloseable, EgressListener {
                 Thread.currentThread().interrupt();
             }
         }
-        aeronCluster.close();
-        mediaDriver.close();
+        if (aeronCluster != null) {
+            aeronCluster.close();
+        }
+        if (mediaDriver != null) {
+            mediaDriver.close();
+        }
     }
 
     // ==================== Response Types ====================

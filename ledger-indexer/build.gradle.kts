@@ -30,3 +30,9 @@ dependencies {
 application {
     mainClass.set("com.ledger.indexer.IndexerMain")
 }
+
+tasks.named<JavaExec>("run") {
+    jvmArgs = listOf(
+        "-Daeron.dir=/tmp/aeron-ledger/aeron"
+    )
+}

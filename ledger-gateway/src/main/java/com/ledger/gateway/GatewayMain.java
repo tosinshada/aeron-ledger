@@ -30,7 +30,7 @@ public class GatewayMain {
         LOG.info("Starting Ledger Gateway...");
 
         // Connect to cluster
-        ledgerClient = LedgerClient.connect();
+        ledgerClient = new LedgerClient("0=localhost:9010");
 
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());

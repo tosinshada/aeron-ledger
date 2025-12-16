@@ -3,8 +3,10 @@ package com.ledger.cluster;
 import com.ledger.common.codec.*;
 import com.ledger.common.domain.Account;
 import com.ledger.common.domain.Entry;
+import io.aeron.Aeron;
 import io.aeron.ExclusivePublication;
 import io.aeron.Image;
+import io.aeron.Publication;
 import io.aeron.cluster.codecs.CloseReason;
 import io.aeron.cluster.service.ClientSession;
 import io.aeron.cluster.service.Cluster;
@@ -24,12 +26,18 @@ import java.util.List;
 /**
  * Aeron Cluster service implementing the banking ledger replicated state machine.
  * All state mutations happen through this service in a deterministic order.
+ * Events are published to a separate channel for indexers to consume.
  */
 public class LedgerClusteredService implements ClusteredService {
     private static final Logger LOG = LoggerFactory.getLogger(LedgerClusteredService.class);
 
+    // Event publication channel for indexers
+    public static final String EVENT_CHANNEL = "aeron:udp?endpoint=localhost:9020";
+    public static final int EVENT_STREAM_ID = 1010;
+
     private final LedgerState state = new LedgerState();
     private final MutableDirectBuffer responseBuffer = new ExpandableDirectByteBuffer(4096);
+    private final MutableDirectBuffer eventBuffer = new ExpandableDirectByteBuffer(4096);
     
     // SBE Decoders (reusable)
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
@@ -39,8 +47,11 @@ public class LedgerClusteredService implements ClusteredService {
     
     // SBE Encoders (reusable)
     private final MessageHeaderEncoder headerEncoder = new MessageHeaderEncoder();
+    private final MessageHeaderEncoder eventHeaderEncoder = new MessageHeaderEncoder();
     private final AccountCreatedEventEncoder accountCreatedEncoder = new AccountCreatedEventEncoder();
+    private final AccountCreatedEventEncoder eventAccountCreatedEncoder = new AccountCreatedEventEncoder();
     private final TransactionPostedEventEncoder transactionPostedEncoder = new TransactionPostedEventEncoder();
+    private final TransactionPostedEventEncoder eventTransactionPostedEncoder = new TransactionPostedEventEncoder();
     private final CommandRejectedEventEncoder commandRejectedEncoder = new CommandRejectedEventEncoder();
     private final AccountResponseEncoder accountResponseEncoder = new AccountResponseEncoder();
     private final AccountSnapshotEntryEncoder snapshotEntryEncoder = new AccountSnapshotEntryEncoder();
@@ -50,11 +61,17 @@ public class LedgerClusteredService implements ClusteredService {
 
     private Cluster cluster;
     private IdleStrategy idleStrategy;
+    private Publication eventPublication;
 
     @Override
     public void onStart(Cluster cluster, Image snapshotImage) {
         this.cluster = cluster;
         this.idleStrategy = new SleepingMillisIdleStrategy(1);
+        
+        // Create event publication for indexers
+        Aeron aeron = cluster.aeron();
+        this.eventPublication = aeron.addPublication(EVENT_CHANNEL, EVENT_STREAM_ID);
+        LOG.info("Event publication created on {}", EVENT_CHANNEL);
         
         if (snapshotImage != null) {
             LOG.info("Restoring state from snapshot...");
@@ -126,6 +143,9 @@ public class LedgerClusteredService implements ClusteredService {
     @Override
     public void onTerminate(Cluster cluster) {
         LOG.info("Service terminating...");
+        if (eventPublication != null) {
+            eventPublication.close();
+        }
     }
 
     // ==================== Command Handlers ====================
@@ -147,7 +167,7 @@ public class LedgerClusteredService implements ClusteredService {
         Account created = state.createAccount(accountId, accountName, domainType, timestamp);
         
         if (created != null) {
-            // Send success response
+            // Send success response to client
             accountCreatedEncoder.wrapAndApplyHeader(responseBuffer, 0, headerEncoder)
                 .correlationId(correlationId)
                 .accountId(accountId)
@@ -156,6 +176,19 @@ public class LedgerClusteredService implements ClusteredService {
                 .accountName(accountName);
             
             sendResponse(session);
+            
+            // Publish event for indexers (only when LEADER)
+            if (cluster.role() == Cluster.Role.LEADER) {
+                eventAccountCreatedEncoder.wrapAndApplyHeader(eventBuffer, 0, eventHeaderEncoder)
+                    .correlationId(correlationId)
+                    .accountId(accountId)
+                    .accountType(sbeAccountType)
+                    .timestamp(timestamp)
+                    .accountName(accountName);
+                
+                publishEvent();
+            }
+            
             LOG.debug("Created account: {}", accountId);
         } else {
             // Account already exists
@@ -212,6 +245,28 @@ public class LedgerClusteredService implements ClusteredService {
             
             transactionPostedEncoder.description(description);
             sendResponse(session);
+            
+            // Publish event for indexers (only when LEADER)
+            if (cluster.role() == Cluster.Role.LEADER) {
+                eventTransactionPostedEncoder.wrapAndApplyHeader(eventBuffer, 0, eventHeaderEncoder)
+                    .correlationId(correlationId)
+                    .transactionId(transactionId)
+                    .timestamp(txTimestamp)
+                    .status(TransactionStatus.POSTED);
+                
+                var eventEntriesEncoder = eventTransactionPostedEncoder.entriesCount(tx.getEntries().size());
+                for (Entry entry : tx.getEntries()) {
+                    eventEntriesEncoder.next()
+                        .accountId(entry.getAccountId())
+                        .debitAmount(entry.getDebitAmount())
+                        .creditAmount(entry.getCreditAmount())
+                        .newBalance(entry.getNewBalance());
+                }
+                
+                eventTransactionPostedEncoder.description(description);
+                publishEvent();
+            }
+            
             LOG.debug("Posted transaction: {}", transactionId);
         } else {
             sendRejection(session, correlationId, timestamp, result.getRejectionReason());
@@ -262,12 +317,21 @@ public class LedgerClusteredService implements ClusteredService {
     }
 
     private void sendResponse(ClientSession session) {
-        int length = headerEncoder.encodedLength() + headerEncoder.encodedLength();
-        // Get actual message length from the last encoder used
-        length = MessageHeaderEncoder.ENCODED_LENGTH + headerDecoder.blockLength();
-        
         while (session.offer(responseBuffer, 0, responseBuffer.capacity()) < 0) {
             idleStrategy.idle();
+        }
+    }
+
+    private void publishEvent() {
+        if (eventPublication != null && eventPublication.isConnected()) {
+            int attempts = 0;
+            while (eventPublication.offer(eventBuffer, 0, eventBuffer.capacity()) < 0) {
+                idleStrategy.idle();
+                if (++attempts > 100) {
+                    LOG.warn("Failed to publish event after {} attempts", attempts);
+                    break;
+                }
+            }
         }
     }
 

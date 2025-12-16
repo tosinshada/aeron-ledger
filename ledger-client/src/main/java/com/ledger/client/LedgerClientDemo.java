@@ -10,7 +10,7 @@ public class LedgerClientDemo {
     public static void main(String[] args) throws Exception {
         System.out.println("Connecting to Ledger Cluster...");
         
-        try (LedgerClient client = LedgerClient.connect()) {
+        try (LedgerClient client = new LedgerClient("0=localhost:9010")) {
             Thread.sleep(1000); // Allow connection to stabilize
 
             // Create accounts

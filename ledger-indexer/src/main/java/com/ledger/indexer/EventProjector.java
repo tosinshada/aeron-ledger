@@ -76,6 +76,8 @@ public class EventProjector {
         transactionPostedDecoder.wrap(buffer, offset + MessageHeaderDecoder.ENCODED_LENGTH,
             headerDecoder.blockLength(), headerDecoder.version());
 
+        LOG.info("Processing transaction: {}", transactionPostedDecoder.transactionId());
+
         String transactionId = transactionPostedDecoder.transactionId();
         long timestamp = transactionPostedDecoder.timestamp();
         String status = transactionPostedDecoder.status().name();
@@ -91,10 +93,14 @@ public class EventProjector {
             
             entries.add(new TransactionRepository.EntryRecord(
                 accountId, debitAmount, creditAmount, newBalance));
+
+            LOG.info("Indexing entry: {} with balance {}", accountId, newBalance);
             
             // Update account balance
             accountRepository.updateBalance(accountId, newBalance);
         }
+
+        LOG.info("Indexing transaction: {} with {} entries", transactionId, entries.size());
 
         transactionRepository.insertTransaction(transactionId, description, status, timestamp, entries);
         LOG.info("Indexed transaction: {} with {} entries", transactionId, entries.size());
