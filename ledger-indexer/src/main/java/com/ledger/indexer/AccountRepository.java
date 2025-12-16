@@ -61,6 +61,64 @@ public class AccountRepository {
     }
 
     /**
+     * Batch insert accounts.
+     */
+    public void insertBatch(java.util.List<EventBatch.AccountCreatedData> accounts) throws SQLException {
+        if (accounts.isEmpty()) {
+            return;
+        }
+
+        String sql = """
+            INSERT INTO accounts (id, name, type, balance, created_at, updated_at)
+            VALUES (?, ?, ?, 0, ?, ?)
+            ON CONFLICT (id) DO NOTHING
+            """;
+        
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            
+            for (var account : accounts) {
+                Timestamp timestamp = Timestamp.from(Instant.ofEpochMilli(account.timestamp()));
+                stmt.setString(1, account.accountId());
+                stmt.setString(2, account.accountName());
+                stmt.setString(3, account.accountType());
+                stmt.setTimestamp(4, timestamp);
+                stmt.setTimestamp(5, timestamp);
+                stmt.addBatch();
+            }
+            
+            stmt.executeBatch();
+            LOG.debug("Batch inserted {} accounts", accounts.size());
+        }
+    }
+
+    /**
+     * Batch update account balances.
+     */
+    public void updateBalancesBatch(java.util.Map<String, Long> balances) throws SQLException {
+        if (balances.isEmpty()) {
+            return;
+        }
+
+        String sql = "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?";
+        Timestamp now = Timestamp.from(Instant.now());
+        
+        try (Connection conn = dataSource.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            
+            for (var entry : balances.entrySet()) {
+                stmt.setLong(1, entry.getValue());
+                stmt.setTimestamp(2, now);
+                stmt.setString(3, entry.getKey());
+                stmt.addBatch();
+            }
+            
+            stmt.executeBatch();
+            LOG.debug("Batch updated {} account balances", balances.size());
+        }
+    }
+
+    /**
      * Gets account by ID.
      */
     public AccountRecord findById(String id) throws SQLException {

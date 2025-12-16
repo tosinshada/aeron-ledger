@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Subscribes to the cluster's event publication channel for indexing.
- * Uses the system's Aeron driver (requires aeron-all or connecting to a running driver).
+ * Uses batch processing for improved throughput.
  */
 public class EventSubscriber implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(EventSubscriber.class);
@@ -21,7 +21,7 @@ public class EventSubscriber implements AutoCloseable {
     public static final String EVENT_CHANNEL = "aeron:udp?endpoint=localhost:9020";
     public static final int EVENT_STREAM_ID = 1010;
 
-    private final EventProjector eventProjector;
+    private final BatchEventProcessor batchProcessor;
     private final Aeron aeron;
     private final Subscription subscription;
     private final IdleStrategy idleStrategy = new SleepingMillisIdleStrategy(1);
@@ -30,8 +30,8 @@ public class EventSubscriber implements AutoCloseable {
     private Thread subscriberThread;
     private long eventCount = 0;
 
-    public EventSubscriber(EventProjector eventProjector, String aeronDir) {
-        this.eventProjector = eventProjector;
+    public EventSubscriber(BatchEventProcessor batchProcessor, String aeronDir) {
+        this.batchProcessor = batchProcessor;
 
         LOG.info("Starting event subscriber on {}...", EVENT_CHANNEL);
         LOG.info("Connecting to Aeron driver at: {}", aeronDir);
@@ -43,7 +43,7 @@ public class EventSubscriber implements AutoCloseable {
 
         this.subscription = aeron.addSubscription(EVENT_CHANNEL, EVENT_STREAM_ID);
         
-        LOG.info("Event subscriber connected");
+        LOG.info("Event subscriber connected (batch processing enabled)");
     }
 
     /**
@@ -59,13 +59,18 @@ public class EventSubscriber implements AutoCloseable {
     private void subscribeLoop() {
         final FragmentHandler fragmentHandler = (buffer, offset, length, header) -> {
             eventCount++;
-            eventProjector.processEvent(buffer, offset, length, 0, eventCount);
-            LOG.info("Processed event #{}", eventCount);
+            // Add to batch instead of processing immediately
+            batchProcessor.addEvent(buffer, offset, length, 0, eventCount);
+            
+            if (eventCount % 1000 == 0) {
+                LOG.info("Received {} events total", eventCount);
+            }
         };
 
         while (running.get()) {
             try {
-                int fragments = subscription.poll(fragmentHandler, 10);
+                // Poll more fragments per iteration for better throughput
+                int fragments = subscription.poll(fragmentHandler, 100);
                 
                 if (fragments == 0) {
                     idleStrategy.idle();
@@ -96,6 +101,6 @@ public class EventSubscriber implements AutoCloseable {
         }
         subscription.close();
         aeron.close();
-        LOG.info("Event subscriber closed. Total events processed: {}", eventCount);
+        LOG.info("Event subscriber closed. Total events received: {}", eventCount);
     }
 }

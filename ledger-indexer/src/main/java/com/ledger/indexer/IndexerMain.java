@@ -24,13 +24,17 @@ public class IndexerMain {
     private static final String DEFAULT_AERON_DIR = "/tmp/aeron-ledger/aeron";
 
     public static void main(String[] args) {
-        LOG.info("Starting Ledger Indexer Service...");
+        LOG.info("Starting Ledger Indexer Service (batch mode)...");
 
         // Database configuration from environment variables
         String jdbcUrl = System.getenv().getOrDefault("JDBC_URL", 
             "jdbc:postgresql://localhost:5432/aeron-ledger");
         String username = System.getenv().getOrDefault("DB_USERNAME", "postgres");
         String password = System.getenv().getOrDefault("DB_PASSWORD", "root");
+        
+        // Batch processing configuration
+        int batchSize = Integer.parseInt(System.getenv().getOrDefault("BATCH_SIZE", "500"));
+        long flushIntervalMs = Long.parseLong(System.getenv().getOrDefault("FLUSH_INTERVAL_MS", "100"));
         
         // Aeron directory - must match the cluster's aeron directory
         String aeronDir = System.getProperty("aeron.dir", DEFAULT_AERON_DIR);
@@ -43,22 +47,26 @@ public class IndexerMain {
             TransactionRepository transactionRepository = new TransactionRepository(dataSource);
             IndexerPositionRepository positionRepository = new IndexerPositionRepository(dataSource);
             
-            EventProjector projector = new EventProjector(
-                accountRepository, transactionRepository, positionRepository);
+            // Create batch processor instead of projector
+            BatchEventProcessor batchProcessor = new BatchEventProcessor(
+                accountRepository, transactionRepository, positionRepository,
+                batchSize, flushIntervalMs);
             
             // Start the event subscriber (connects to the cluster's Aeron driver)
-            EventSubscriber eventSubscriber = new EventSubscriber(projector, aeronDir);
+            EventSubscriber eventSubscriber = new EventSubscriber(batchProcessor, aeronDir);
             
             // Add shutdown hook
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 LOG.info("Shutting down indexer...");
                 eventSubscriber.close();
+                batchProcessor.close();
             }));
             
             // Start subscribing to events
             eventSubscriber.start();
             
-            LOG.info("Indexer started. Listening for events on {}...", EventSubscriber.EVENT_CHANNEL);
+            LOG.info("Indexer started (batch: size={}, flushInterval={}ms)", batchSize, flushIntervalMs);
+            LOG.info("Listening for events on {}...", EventSubscriber.EVENT_CHANNEL);
             LOG.info("Make sure the cluster is running first!");
             
             // Keep the service running

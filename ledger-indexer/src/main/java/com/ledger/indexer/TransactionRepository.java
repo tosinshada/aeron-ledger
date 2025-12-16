@@ -75,6 +75,69 @@ public class TransactionRepository {
     }
 
     /**
+     * Batch inserts multiple transactions with their entries in a single database transaction.
+     */
+    public void insertTransactionsBatch(java.util.List<EventBatch.TransactionPostedData> transactions) 
+            throws SQLException {
+        if (transactions.isEmpty()) {
+            return;
+        }
+
+        String txSql = """
+            INSERT INTO transactions (id, description, status, timestamp)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (id) DO NOTHING
+            """;
+        
+        String entrySql = """
+            INSERT INTO entries (transaction_id, account_id, debit_amount, credit_amount, new_balance)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT DO NOTHING
+            """;
+        
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            
+            try {
+                // Batch insert all transactions
+                try (PreparedStatement stmt = conn.prepareStatement(txSql)) {
+                    for (var tx : transactions) {
+                        Timestamp ts = Timestamp.from(Instant.ofEpochMilli(tx.timestamp()));
+                        stmt.setString(1, tx.transactionId());
+                        stmt.setString(2, tx.description());
+                        stmt.setString(3, tx.status());
+                        stmt.setTimestamp(4, ts);
+                        stmt.addBatch();
+                    }
+                    stmt.executeBatch();
+                }
+                
+                // Batch insert all entries
+                try (PreparedStatement stmt = conn.prepareStatement(entrySql)) {
+                    for (var tx : transactions) {
+                        for (var entry : tx.entries()) {
+                            stmt.setString(1, tx.transactionId());
+                            stmt.setString(2, entry.accountId());
+                            stmt.setLong(3, entry.debitAmount());
+                            stmt.setLong(4, entry.creditAmount());
+                            stmt.setLong(5, entry.newBalance());
+                            stmt.addBatch();
+                        }
+                    }
+                    stmt.executeBatch();
+                }
+                
+                conn.commit();
+                LOG.debug("Batch inserted {} transactions", transactions.size());
+                
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            }
+        }
+    }
+
+    /**
      * Gets a transaction by ID.
      */
     public TransactionRecord findById(String id) throws SQLException {
