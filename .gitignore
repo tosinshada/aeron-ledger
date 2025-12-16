@@ -1,0 +1,100 @@
+# Gradle / Java common ignores
+
+# Compiled class files
+*.class
+
+# Log files
+*.log
+
+# BlueJ files
+*.ctxt
+
+# Mobile Tools for Java (J2ME)
+.mtj.tmp/
+
+# Package files
+*.jar
+*.war
+*.ear
+*.zip
+
+# Virtual machine crash logs, heap dumps
+hs_err_pid*
+heapdump-*.hprof
+
+# Gradle
+.gradle/
+build/
+out/
+
+# Keep the Gradle wrapper jar if you commit it
+!gradle/wrapper/gradle-wrapper.jar
+
+# Gradle wrapper properties (optional cache)
+gradle-wrapper.properties
+
+# Maven
+target/
+
+# IDEs and editors
+.idea/
+*.iml
+*.iws
+.idea/**/workspace.xml
+*.ipr
+.vscode/
+*.sublime-workspace
+*.sublime-project
+
+# Eclipse
+.project
+.classpath
+.settings/
+.recommenders/
+
+# NetBeans
+nbproject/private/
+build/
+nbbuild/
+dist/
+nbdist/
+.nb-gradle/
+
+# VS Code
+.vscode/
+
+# MacOS
+.DS_Store
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# JetBrains Rider / other JetBrains
+.idea/
+*.sln.iml
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*~.nib
+
+# Logs and reports
+test-results/
+reports/
+coverage/
+coverage.xml
+
+# Local environment / build config
+local.properties
+gradle.properties.local
+*.env
+
+# Others
+!.gitignore
+aeron-cluster/
+artio-logs/
+
+**/codec/

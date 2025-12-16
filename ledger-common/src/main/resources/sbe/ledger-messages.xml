@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sbe:messageSchema xmlns:sbe="http://fixprotocol.io/2016/sbe"
+                   package="com.ledger.common.codec"
+                   id="1"
+                   version="1"
+                   semanticVersion="1.0.0"
+                   description="Aeron Ledger Message Schema"
+                   byteOrder="littleEndian">
+
+    <!-- Common types -->
+    <types>
+        <composite name="messageHeader" description="Message header">
+            <type name="blockLength" primitiveType="uint16"/>
+            <type name="templateId" primitiveType="uint16"/>
+            <type name="schemaId" primitiveType="uint16"/>
+            <type name="version" primitiveType="uint16"/>
+        </composite>
+
+        <composite name="groupSizeEncoding" description="Repeating group header">
+            <type name="blockLength" primitiveType="uint16"/>
+            <type name="numInGroup" primitiveType="uint16"/>
+        </composite>
+
+        <composite name="varStringEncoding" description="Variable length string">
+            <type name="length" primitiveType="uint32" maxValue="1073741824"/>
+            <type name="varData" primitiveType="uint8" length="0" characterEncoding="UTF-8"/>
+        </composite>
+
+        <type name="uuid" primitiveType="char" length="36" characterEncoding="ASCII" description="UUID string"/>
+        <type name="timestamp" primitiveType="int64" description="Epoch milliseconds"/>
+        <type name="amount" primitiveType="int64" description="Amount in cents (minor units)"/>
+        
+        <enum name="AccountType" encodingType="uint8" description="Type of account">
+            <validValue name="ASSET">0</validValue>
+            <validValue name="LIABILITY">1</validValue>
+            <validValue name="EQUITY">2</validValue>
+            <validValue name="REVENUE">3</validValue>
+            <validValue name="EXPENSE">4</validValue>
+        </enum>
+
+        <enum name="TransactionStatus" encodingType="uint8" description="Transaction status">
+            <validValue name="PENDING">0</validValue>
+            <validValue name="POSTED">1</validValue>
+            <validValue name="REJECTED">2</validValue>
+        </enum>
+
+        <enum name="CommandType" encodingType="uint8" description="Command type identifier">
+            <validValue name="CREATE_ACCOUNT">1</validValue>
+            <validValue name="POST_TRANSACTION">2</validValue>
+            <validValue name="GET_ACCOUNT">3</validValue>
+        </enum>
+
+        <enum name="EventType" encodingType="uint8" description="Event type identifier">
+            <validValue name="ACCOUNT_CREATED">1</validValue>
+            <validValue name="TRANSACTION_POSTED">2</validValue>
+            <validValue name="COMMAND_REJECTED">3</validValue>
+        </enum>
+    </types>
+
+    <!-- ==================== COMMANDS ==================== -->
+
+    <!-- Create Account Command -->
+    <sbe:message name="CreateAccountCommand" id="1" description="Command to create a new account">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="accountId" id="2" type="uuid"/>
+        <field name="accountType" id="3" type="AccountType"/>
+        <data name="accountName" id="4" type="varStringEncoding"/>
+    </sbe:message>
+
+    <!-- Post Transaction Command -->
+    <sbe:message name="PostTransactionCommand" id="2" description="Command to post a transaction with entries">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="transactionId" id="2" type="uuid"/>
+        <field name="timestamp" id="3" type="timestamp"/>
+        <group name="entries" id="4" dimensionType="groupSizeEncoding">
+            <field name="accountId" id="5" type="uuid"/>
+            <field name="debitAmount" id="6" type="amount"/>
+            <field name="creditAmount" id="7" type="amount"/>
+        </group>
+        <data name="description" id="8" type="varStringEncoding"/>
+    </sbe:message>
+
+    <!-- Get Account Query -->
+    <sbe:message name="GetAccountQuery" id="3" description="Query to get account details">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="accountId" id="2" type="uuid"/>
+    </sbe:message>
+
+    <!-- ==================== EVENTS ==================== -->
+
+    <!-- Account Created Event -->
+    <sbe:message name="AccountCreatedEvent" id="101" description="Event indicating account was created">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="accountId" id="2" type="uuid"/>
+        <field name="accountType" id="3" type="AccountType"/>
+        <field name="timestamp" id="4" type="timestamp"/>
+        <data name="accountName" id="5" type="varStringEncoding"/>
+    </sbe:message>
+
+    <!-- Transaction Posted Event -->
+    <sbe:message name="TransactionPostedEvent" id="102" description="Event indicating transaction was posted">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="transactionId" id="2" type="uuid"/>
+        <field name="timestamp" id="3" type="timestamp"/>
+        <field name="status" id="4" type="TransactionStatus"/>
+        <group name="entries" id="5" dimensionType="groupSizeEncoding">
+            <field name="accountId" id="6" type="uuid"/>
+            <field name="debitAmount" id="7" type="amount"/>
+            <field name="creditAmount" id="8" type="amount"/>
+            <field name="newBalance" id="9" type="amount"/>
+        </group>
+        <data name="description" id="10" type="varStringEncoding"/>
+    </sbe:message>
+
+    <!-- Command Rejected Event -->
+    <sbe:message name="CommandRejectedEvent" id="103" description="Event indicating a command was rejected">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="timestamp" id="2" type="timestamp"/>
+        <data name="reason" id="3" type="varStringEncoding"/>
+    </sbe:message>
+
+    <!-- Account Response (for queries) -->
+    <sbe:message name="AccountResponse" id="104" description="Response with account details">
+        <field name="correlationId" id="1" type="int64"/>
+        <field name="accountId" id="2" type="uuid"/>
+        <field name="accountType" id="3" type="AccountType"/>
+        <field name="balance" id="4" type="amount"/>
+        <field name="found" id="5" type="uint8"/>
+        <data name="accountName" id="6" type="varStringEncoding"/>
+    </sbe:message>
+
+    <!-- ==================== SNAPSHOT ==================== -->
+
+    <!-- Account Snapshot Entry (for cluster snapshots) -->
+    <sbe:message name="AccountSnapshotEntry" id="201" description="Single account entry in snapshot">
+        <field name="accountId" id="1" type="uuid"/>
+        <field name="accountType" id="2" type="AccountType"/>
+        <field name="balance" id="3" type="amount"/>
+        <field name="createdAt" id="4" type="timestamp"/>
+        <data name="accountName" id="5" type="varStringEncoding"/>
+    </sbe:message>
+
+    <!-- Snapshot End Marker -->
+    <sbe:message name="SnapshotEndMarker" id="202" description="Marks end of snapshot">
+        <field name="accountCount" id="1" type="int32"/>
+        <field name="timestamp" id="2" type="timestamp"/>
+    </sbe:message>
+
+</sbe:messageSchema>
