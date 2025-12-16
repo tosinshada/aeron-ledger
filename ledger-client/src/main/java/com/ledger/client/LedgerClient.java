@@ -148,7 +148,7 @@ public class LedgerClient implements AutoCloseable, EgressListener {
             .accountType(type)
             .accountName(name);
 
-        offer();
+        offer(MessageHeaderEncoder.ENCODED_LENGTH + createAccountEncoder.encodedLength());
         return future;
     }
 
@@ -178,7 +178,7 @@ public class LedgerClient implements AutoCloseable, EgressListener {
 
         postTransactionEncoder.description(description);
 
-        offer();
+        offer(MessageHeaderEncoder.ENCODED_LENGTH + postTransactionEncoder.encodedLength());
         return future;
     }
 
@@ -196,13 +196,13 @@ public class LedgerClient implements AutoCloseable, EgressListener {
             .correlationId(correlationId)
             .accountId(accountId);
 
-        offer();
+        offer(MessageHeaderEncoder.ENCODED_LENGTH + getAccountQueryEncoder.encodedLength());
         return future;
     }
 
-    private void offer() {
+    private void offer(int length) {
         int attempts = 0;
-        while (aeronCluster.offer(buffer, 0, buffer.capacity()) < 0) {
+        while (aeronCluster.offer(buffer, 0, length) < 0) {
             idleStrategy.idle();
             aeronCluster.pollEgress();
             if (++attempts > 1000) {

@@ -38,6 +38,8 @@ public class LedgerClusteredService implements ClusteredService {
     private final LedgerState state = new LedgerState();
     private final MutableDirectBuffer responseBuffer = new ExpandableDirectByteBuffer(4096);
     private final MutableDirectBuffer eventBuffer = new ExpandableDirectByteBuffer(4096);
+    private int responseLength;
+    private int eventLength;
     
     // SBE Decoders (reusable)
     private final MessageHeaderDecoder headerDecoder = new MessageHeaderDecoder();
@@ -130,6 +132,7 @@ public class LedgerClusteredService implements ClusteredService {
         snapshotEndEncoder.wrapAndApplyHeader(responseBuffer, 0, headerEncoder)
             .accountCount(state.getAccountCount())
             .timestamp(cluster.time());
+        responseLength = MessageHeaderEncoder.ENCODED_LENGTH + snapshotEndEncoder.encodedLength();
         offerToSnapshot(snapshotPublication);
         
         LOG.info("Snapshot complete.");
@@ -167,7 +170,6 @@ public class LedgerClusteredService implements ClusteredService {
         Account created = state.createAccount(accountId, accountName, domainType, timestamp);
         
         if (created != null) {
-            // Send success response to client
             accountCreatedEncoder.wrapAndApplyHeader(responseBuffer, 0, headerEncoder)
                 .correlationId(correlationId)
                 .accountId(accountId)
@@ -175,6 +177,7 @@ public class LedgerClusteredService implements ClusteredService {
                 .timestamp(timestamp)
                 .accountName(accountName);
             
+            responseLength = MessageHeaderEncoder.ENCODED_LENGTH + accountCreatedEncoder.encodedLength();
             sendResponse(session);
             
             // Publish event for indexers (only when LEADER)
@@ -186,6 +189,7 @@ public class LedgerClusteredService implements ClusteredService {
                     .timestamp(timestamp)
                     .accountName(accountName);
                 
+                eventLength = MessageHeaderEncoder.ENCODED_LENGTH + eventAccountCreatedEncoder.encodedLength();
                 publishEvent();
             }
             
@@ -242,8 +246,8 @@ public class LedgerClusteredService implements ClusteredService {
                     .creditAmount(entry.getCreditAmount())
                     .newBalance(entry.getNewBalance());
             }
-            
             transactionPostedEncoder.description(description);
+            responseLength = MessageHeaderEncoder.ENCODED_LENGTH + transactionPostedEncoder.encodedLength();
             sendResponse(session);
             
             // Publish event for indexers (only when LEADER)
@@ -262,8 +266,8 @@ public class LedgerClusteredService implements ClusteredService {
                         .creditAmount(entry.getCreditAmount())
                         .newBalance(entry.getNewBalance());
                 }
-                
                 eventTransactionPostedEncoder.description(description);
+                eventLength = MessageHeaderEncoder.ENCODED_LENGTH + eventTransactionPostedEncoder.encodedLength();
                 publishEvent();
             }
             
@@ -302,6 +306,7 @@ public class LedgerClusteredService implements ClusteredService {
                 .accountName("");
         }
         
+        responseLength = MessageHeaderEncoder.ENCODED_LENGTH + accountResponseEncoder.encodedLength();
         sendResponse(session);
     }
 
@@ -312,12 +317,13 @@ public class LedgerClusteredService implements ClusteredService {
             .correlationId(correlationId)
             .timestamp(timestamp)
             .reason(reason);
+        responseLength = MessageHeaderEncoder.ENCODED_LENGTH + commandRejectedEncoder.encodedLength();
         sendResponse(session);
         LOG.debug("Rejected command: {}", reason);
     }
 
     private void sendResponse(ClientSession session) {
-        while (session.offer(responseBuffer, 0, responseBuffer.capacity()) < 0) {
+        while (session.offer(responseBuffer, 0, responseLength) < 0) {
             idleStrategy.idle();
         }
     }
@@ -325,7 +331,7 @@ public class LedgerClusteredService implements ClusteredService {
     private void publishEvent() {
         if (eventPublication != null && eventPublication.isConnected()) {
             int attempts = 0;
-            while (eventPublication.offer(eventBuffer, 0, eventBuffer.capacity()) < 0) {
+            while (eventPublication.offer(eventBuffer, 0, eventLength) < 0) {
                 idleStrategy.idle();
                 if (++attempts > 100) {
                     LOG.warn("Failed to publish event after {} attempts", attempts);
@@ -336,7 +342,7 @@ public class LedgerClusteredService implements ClusteredService {
     }
 
     private void offerToSnapshot(ExclusivePublication publication) {
-        while (publication.offer(responseBuffer, 0, responseBuffer.capacity()) < 0) {
+        while (publication.offer(responseBuffer, 0, responseLength) < 0) {
             idleStrategy.idle();
         }
     }
@@ -348,6 +354,7 @@ public class LedgerClusteredService implements ClusteredService {
             .balance(account.getBalance())
             .createdAt(account.getCreatedAt())
             .accountName(account.getName());
+        responseLength = MessageHeaderEncoder.ENCODED_LENGTH + snapshotEntryEncoder.encodedLength();
     }
 
     private void loadSnapshot(Image snapshotImage) {

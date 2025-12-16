@@ -80,17 +80,17 @@ public class GatewayMain {
                 ctx.status(201).json(Map.of(
                     "success", true,
                     "accountId", accountId,
-                    "message", response.getMessage()
+                    "message", response.getMessage() != null ? response.getMessage() : "Account created"
                 ));
             } else {
                 ctx.status(400).json(Map.of(
                     "success", false,
-                    "error", response.getError()
+                    "error", response.getError() != null ? response.getError() : "Unknown error"
                 ));
             }
         } catch (Exception e) {
             LOG.error("Error creating account", e);
-            ctx.status(500).json(Map.of("error", e.getMessage()));
+            ctx.status(500).json(Map.of("error", e.getMessage() != null ? e.getMessage() : "Internal server error"));
         }
     }
 
@@ -105,21 +105,21 @@ public class GatewayMain {
                 ctx.json(Map.of(
                     "success", true,
                     "account", Map.of(
-                        "id", response.getAccountId(),
-                        "name", response.getAccountName(),
-                        "type", response.getAccountType(),
+                        "id", response.getAccountId() != null ? response.getAccountId() : "",
+                        "name", response.getAccountName() != null ? response.getAccountName() : "",
+                        "type", response.getAccountType() != null ? response.getAccountType() : "",
                         "balance", response.getBalance()
                     )
                 ));
             } else {
                 ctx.status(404).json(Map.of(
                     "success", false,
-                    "error", response.getError()
+                    "error", response.getError() != null ? response.getError() : "Account not found"
                 ));
             }
         } catch (Exception e) {
             LOG.error("Error getting account", e);
-            ctx.status(500).json(Map.of("error", e.getMessage()));
+            ctx.status(500).json(Map.of("error", e.getMessage() != null ? e.getMessage() : "Internal server error"));
         }
     }
 
@@ -143,17 +143,17 @@ public class GatewayMain {
                 ctx.status(201).json(Map.of(
                     "success", true,
                     "transactionId", transactionId,
-                    "message", response.getMessage()
+                    "message", response.getMessage() != null ? response.getMessage() : "Transaction posted"
                 ));
             } else {
                 ctx.status(400).json(Map.of(
                     "success", false,
-                    "error", response.getError()
+                    "error", response.getError() != null ? response.getError() : "Unknown error"
                 ));
             }
         } catch (Exception e) {
             LOG.error("Error posting transaction", e);
-            ctx.status(500).json(Map.of("error", e.getMessage()));
+            ctx.status(500).json(Map.of("error", e.getMessage() != null ? e.getMessage() : "Internal server error"));
         }
     }
 
